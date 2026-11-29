@@ -1,6 +1,6 @@
 {
   "name": "meowpush-gh-actions",
-  "version": "1.0.1",
+  "version": "2.0.0",
   "private": true,
   "description": "Send MeowPush notifications from GitHub Actions",
   "type": "module",

@@ -12,7 +12,9 @@ const stateFile = join(
   'meowpush-action-ci-mock.json',
 );
 const keys = ['mpdv0000000000000001', 'mpgp0000000000000002'];
+const channelKey = 'mpch00000000000000000000000001';
 const notificationId = '019cf5f1-7f2d-7d18-8be1-6f27e1916b52';
+const topicId = '019f1000-0000-7000-8000-000000000002';
 const mode = process.argv[2];
 
 async function readState() {
@@ -42,7 +44,12 @@ if (mode === 'serve') {
       for await (const chunk of request) chunks.push(chunk);
       const text = Buffer.concat(chunks).toString('utf8');
       const payload = JSON.parse(text);
+      assert.equal(
+        Number(request.headers['content-length']),
+        Buffer.byteLength(text),
+      );
       if (request.url === '/success') {
+        assert.equal(request.headers.authorization, undefined);
         assert.deepEqual(payload.keys, keys);
         assert.equal(payload.body, 'CI ✓\nLine 2');
         assert.equal(payload.title, 'Build result');
@@ -95,6 +102,30 @@ if (mode === 'serve') {
               code: 'fixture_unavailable',
               message: `Fixture unavailable for ${keys[0]}`,
             },
+          }),
+        );
+      } else if (request.url === '/channel') {
+        assert.equal(request.headers.authorization, `Bearer ${channelKey}`);
+        assert.equal(request.headers['idempotency-key'], 'fixture-release');
+        assert.deepEqual(payload, {
+          topic_id: topicId,
+          content: {
+            body: 'Release ✓\nLine 2',
+            title: 'Release result',
+            url: 'https://example.com/releases',
+          },
+          ttl_seconds: 3600,
+        });
+        response.statusCode = 202;
+        response.end(
+          JSON.stringify({
+            notification_id: notificationId,
+            topic_id: topicId,
+            status: 'queued',
+            accounts: 42,
+            queued_accounts: 42,
+            accepted: 0,
+            failed: 0,
           }),
         );
       } else {
@@ -183,6 +214,7 @@ if (mode === 'serve') {
     '/success': 1,
     '/failure': 1,
     '/http-error': 1,
+    '/channel': 1,
   });
   console.log('All fixture requests were valid and sent exactly once.');
 } else if (mode === 'stop') {

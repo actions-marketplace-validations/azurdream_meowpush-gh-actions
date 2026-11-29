@@ -18,9 +18,9 @@
 
 ## Publish
 
-Create a full version tag such as `v1.0.0` and a GitHub Release from the validated revision. Enable immutable releases where available; never move a published full-version tag.
+Create a full version tag such as `v2.0.0` and a GitHub Release from the validated revision. Enable immutable releases where available. Published full-version tags are permanent.
 
-Point the floating `v1` tag to the same revision. This alias follows compatible updates and must remain movable, so do not attach an immutable release to it. Verify that both tags contain `action.yml` and the complete `dist` package.
+Point the matching floating major tag, such as `v2`, to the same revision. Keep the major tag movable by attaching the immutable release only to the full version tag. Verify that both tags contain `action.yml` and the complete `dist` package.
 
 For Marketplace publication, check the Action name, branding, license and current [Marketplace requirements](https://docs.github.com/en/actions/how-tos/create-and-publish-actions/publish-in-github-marketplace). Enable private vulnerability reporting and verify the reporting route in `SECURITY.md`.
 
@@ -28,8 +28,8 @@ See GitHub's [immutable releases and tags guidance](https://docs.github.com/en/a
 
 ## Version references and recovery
 
-- `@v1` follows compatible v1 releases.
-- `@v1.0.0` selects an exact release tag.
+- `@v2` follows compatible v2 releases.
+- `@v2.0.0` selects an exact release tag.
 - `@<full commit SHA>` pins a specific revision.
 
-If a release regresses, move `v1` to a known good version and publish a corrected patch release. Consumers pinned to a version or commit must update their reference. Document the affected versions and fix in the release notes.
+If a release regresses, use a known good version from the same major series for its floating tag when available. Publish a corrected patch release and document the affected versions and fix. Consumers pinned to a version or commit must update their reference.

@@ -37,36 +37,54 @@ function parseOutputs(text) {
   return result;
 }
 
+const pushFailureInputs = {
+  INPUT_MODE: 'push',
+  INPUT_KEY: 'mpdv0000000000000001',
+  INPUT_BODY: 'Expected fixture',
+};
+const fixtures = {
+  success: {
+    INPUT_MODE: 'push',
+    INPUT_KEYS: '["mpdv0000000000000001","mpgp0000000000000002"]',
+    INPUT_BODY: 'CI ✓\nLine 2',
+    INPUT_TITLE: 'Build result',
+    INPUT_BADGE: '0',
+    INPUT_TTL: '0',
+    INPUT_DATA: '{"id":9007199254740993,"decimal":0.123456789012345678901}',
+  },
+  failure: pushFailureInputs,
+  'http-error': pushFailureInputs,
+  channel: {
+    INPUT_MODE: 'channel',
+    INPUT_KEY: 'mpch00000000000000000000000001',
+    'INPUT_TOPIC-ID': '019f1000-0000-7000-8000-000000000002',
+    INPUT_BODY: 'Release ✓\nLine 2',
+    INPUT_TITLE: 'Release result',
+    INPUT_URL: 'https://example.com/releases',
+    INPUT_TTL: '3600',
+    'INPUT_IDEMPOTENCY-KEY': 'fixture-release',
+  },
+};
+
 try {
   const start = run(['scripts/ci-mock.js', 'start']);
   assert.equal(start.status, 0, start.stderr || start.stdout);
   const { endpoint } = JSON.parse(
     await readFile(join(directory, 'meowpush-action-ci-mock.json'), 'utf8'),
   );
-  for (const mode of ['success', 'failure', 'http-error']) {
+  for (const [mode, inputs] of Object.entries(fixtures)) {
     const outputFile = join(directory, `${mode}-output`);
     await writeFile(outputFile, '');
-    const inputs =
-      mode === 'success'
-        ? {
-            INPUT_KEYS: '["mpdv0000000000000001","mpgp0000000000000002"]',
-            INPUT_BODY: 'CI ✓\nLine 2',
-            INPUT_TITLE: 'Build result',
-            INPUT_BADGE: '0',
-            INPUT_TTL: '0',
-            INPUT_DATA:
-              '{"id":9007199254740993,"decimal":0.123456789012345678901}',
-          }
-        : { INPUT_KEY: 'mpdv0000000000000001', INPUT_BODY: 'Expected fixture' };
     const action = run(['dist/index.cjs'], {
       ...inputs,
       INPUT_ENDPOINT: `${endpoint}/${mode}`,
       GITHUB_OUTPUT: outputFile,
     });
-    assert.equal(action.status, mode === 'success' ? 0 : 1, action.stderr);
+    const success = mode === 'success' || mode === 'channel';
+    assert.equal(action.status, success ? 0 : 1, action.stderr);
     const step = {
       outputs: parseOutputs(await readFile(outputFile, 'utf8')),
-      outcome: mode === 'success' ? 'success' : 'failure',
+      outcome: success ? 'success' : 'failure',
       conclusion: 'success',
     };
     const check = run(['scripts/ci-assert.js', mode], {

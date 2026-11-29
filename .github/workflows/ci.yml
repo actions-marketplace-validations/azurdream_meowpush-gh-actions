@@ -74,6 +74,7 @@ jobs:
         id: success
         uses: ./
         with:
+          mode: push
           keys: '["mpdv0000000000000001","mpgp0000000000000002"]'
           body: |-
             CI ✓
@@ -92,6 +93,7 @@ jobs:
         continue-on-error: true
         uses: ./
         with:
+          mode: push
           key: mpdv0000000000000001
           body: Expected failure fixture
           endpoint: ${{ steps.mock.outputs.endpoint }}/failure
@@ -104,6 +106,7 @@ jobs:
         continue-on-error: true
         uses: ./
         with:
+          mode: push
           key: mpdv0000000000000001
           body: Expected HTTP error fixture
           endpoint: ${{ steps.mock.outputs.endpoint }}/http-error
@@ -111,6 +114,25 @@ jobs:
         run: node scripts/ci-assert.js http-error
         env:
           ACTION_RESULT: ${{ toJSON(steps.http_error) }}
+      - name: Publish a channel message to the fixture
+        id: channel
+        uses: ./
+        with:
+          mode: channel
+          key: mpch00000000000000000000000001
+          topic-id: 019f1000-0000-7000-8000-000000000002
+          body: |-
+            Release ✓
+            Line 2
+          title: Release result
+          url: https://example.com/releases
+          ttl: '3600'
+          idempotency-key: fixture-release
+          endpoint: ${{ steps.mock.outputs.endpoint }}/channel
+      - name: Verify channel publication outputs
+        run: node scripts/ci-assert.js channel
+        env:
+          ACTION_RESULT: ${{ toJSON(steps.channel) }}
       - name: Verify request counts
         run: node scripts/ci-mock.js verify
       - name: Stop local fixture server
