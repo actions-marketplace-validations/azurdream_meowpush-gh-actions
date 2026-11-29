@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.0.0 — Unreleased
+## 2.0.0 — 2026-11-29
 
 - Require `mode: push` or `mode: channel`. Existing push workflows should add `mode: push` when migrating to `@v2`.
 - Publish channel messages using a publishing key and topic UUID, with an optional idempotency key for manual retries.
