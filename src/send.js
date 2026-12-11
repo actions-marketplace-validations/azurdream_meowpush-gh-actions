@@ -1,7 +1,16 @@
 import { ReadableStream } from 'node:stream/web';
+import { CHANNEL_KEY_PATTERN, isNonNilUuid } from './inputs.js';
 
 export const MAX_RESPONSE_BYTES = 128 * 1024;
 const MAX_OUTPUT_BYTES = 256 * 1024;
+const PUBLICATION_STATUSES = [
+  'queued',
+  'processing',
+  'completed',
+  'partial_failure',
+  'expired',
+  'hidden',
+];
 const RESULT_TEXT_FIELDS = [
   'message_id',
   'reason',
@@ -15,6 +24,7 @@ export function emptyOutputs() {
   return {
     success: 'false',
     'notification-id': '',
+    'publication-status': '',
     accepted: '',
     failed: '',
     results: '[]',
@@ -35,6 +45,7 @@ export function createRedactor(secrets) {
       ...escaped,
       'mp(?:dv|gp)[0-9a-hjkmnp-tv-z]{16}',
       'mpap[0-9a-hjkmnp-tv-z]{26}',
+      CHANNEL_KEY_PATTERN.source,
     ].join('|'),
     'g',
   );
@@ -71,15 +82,30 @@ function isObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+function hasCounts(value) {
+  return (
+    Number.isSafeInteger(value.accepted) &&
+    value.accepted >= 0 &&
+    Number.isSafeInteger(value.failed) &&
+    value.failed >= 0
+  );
+}
+
+function isPublication(value) {
+  return (
+    isObject(value) &&
+    isNonNilUuid(value.notification_id) &&
+    PUBLICATION_STATUSES.includes(value.status) &&
+    hasCounts(value)
+  );
+}
+
 function isAggregate(value) {
   if (
     !isObject(value) ||
     typeof value.notification_id !== 'string' ||
     !value.notification_id ||
-    !Number.isSafeInteger(value.accepted) ||
-    value.accepted < 0 ||
-    !Number.isSafeInteger(value.failed) ||
-    value.failed < 0 ||
+    !hasCounts(value) ||
     !Array.isArray(value.results)
   )
     return false;
@@ -131,37 +157,50 @@ function fail(outputs, code, message) {
   return outputs;
 }
 
+function interpretPush(response, value, outputs, keys, redact) {
+  outputs['notification-id'] = redact(value.notification_id);
+  outputs.accepted = String(value.accepted);
+  outputs.failed = String(value.failed);
+  outputs.results = JSON.stringify(
+    sanitizedResults(value.results, keys, redact),
+  );
+  if (!response.ok) {
+    return fail(
+      outputs,
+      'action_http_error',
+      `MeowPush returned HTTP ${response.status}; inspect results for target failures.`,
+    );
+  }
+  if (value.failed > 0) {
+    return fail(
+      outputs,
+      'action_delivery_failed',
+      `MeowPush accepted ${value.accepted} result(s) and failed ${value.failed} result(s).`,
+    );
+  }
+  if (value.accepted === 0) {
+    return fail(
+      outputs,
+      'action_no_targets',
+      'MeowPush did not accept any notifications because no targets were resolved.',
+    );
+  }
+  outputs.success = 'true';
+  return outputs;
+}
+
 function interpret(response, value, outputs, request, redact) {
-  if (isAggregate(value)) {
+  const channel = request.mode === 'channel';
+  if (channel && response.status === 202 && isPublication(value)) {
     outputs['notification-id'] = redact(value.notification_id);
+    outputs['publication-status'] = value.status;
     outputs.accepted = String(value.accepted);
     outputs.failed = String(value.failed);
-    outputs.results = JSON.stringify(
-      sanitizedResults(value.results, request.keys, redact),
-    );
-    if (!response.ok) {
-      return fail(
-        outputs,
-        'action_http_error',
-        `MeowPush returned HTTP ${response.status}; inspect results for target failures.`,
-      );
-    }
-    if (value.failed > 0) {
-      return fail(
-        outputs,
-        'action_delivery_failed',
-        `MeowPush accepted ${value.accepted} result(s) and failed ${value.failed} result(s).`,
-      );
-    }
-    if (value.accepted === 0) {
-      return fail(
-        outputs,
-        'action_no_targets',
-        'MeowPush did not accept any notifications because no targets were resolved.',
-      );
-    }
     outputs.success = 'true';
     return outputs;
+  }
+  if (!channel && isAggregate(value)) {
+    return interpretPush(response, value, outputs, request.keys, redact);
   }
   if (
     isObject(value) &&
@@ -176,16 +215,17 @@ function interpret(response, value, outputs, request, redact) {
       redact(value.error.message) || 'MeowPush returned an API error.',
     );
   }
+  const kind = channel ? 'channel publication' : 'notification';
   return response.ok
     ? fail(
         outputs,
         'action_invalid_response',
-        'MeowPush returned an invalid notification response.',
+        `MeowPush returned an invalid ${kind} response.`,
       )
     : fail(
         outputs,
         'action_http_error',
-        `MeowPush returned HTTP ${response.status} without a valid notification response.`,
+        `MeowPush returned HTTP ${response.status} without a valid ${kind} response.`,
       );
 }
 
@@ -205,7 +245,8 @@ export async function sendNotification(
         'content-type': 'application/json',
         'content-length': String(payload.byteLength),
         accept: 'application/json',
-        'user-agent': 'meowpush-gh-actions/1',
+        'user-agent': 'meowpush-gh-actions/2',
+        ...request.headers,
       },
       // Fetch replays string/Buffer bodies after HTTP 421. A one-shot stream
       // has no replayable source, preserving the single-send contract.
@@ -245,17 +286,21 @@ export async function sendNotification(
         'MeowPush response exceeded the safe response or output size limit.',
       );
     }
+    const uncertainty =
+      request.mode === 'channel'
+        ? 'The channel publication may already have been accepted; the request was not retried.'
+        : 'Delivery may already have occurred; the request was not retried.';
     if (controller.signal.aborted) {
       return fail(
         outputs,
         'action_timeout',
-        'MeowPush request timed out. Delivery may already have occurred; the request was not retried.',
+        `MeowPush request timed out. ${uncertainty}`,
       );
     }
     return fail(
       outputs,
       'action_network_error',
-      'Unable to complete the MeowPush request. Delivery may already have occurred; the request was not retried.',
+      `Unable to complete the MeowPush request. ${uncertainty}`,
     );
   } finally {
     clearTimeout(timer);

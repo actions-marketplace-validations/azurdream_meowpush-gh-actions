@@ -8,18 +8,26 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runAction } from '../src/action.js';
-import { readCredentials, readRequest } from '../src/inputs.js';
+import { readRequest } from '../src/inputs.js';
 import { MAX_RESPONSE_BYTES, sendNotification } from '../src/send.js';
 
 const KEY = 'mpdv0000000000000001';
 const GROUP_KEY = 'mpgp0000000000000002';
 const APP_KEY = 'mpap00000000000000000000000001';
 const UNKNOWN_KEY = 'mpdv0000000000000003';
+const CHANNEL_KEY = 'mpch00000000000000000000000001';
+const UNKNOWN_CHANNEL_KEY = 'mpch00000000000000000000000002';
 const ID = '019cf5f1-7f2d-7d18-8be1-6f27e1916b52';
+const TOPIC_ID = '019f1000-0000-7000-8000-000000000002';
+const CHANNEL_INPUTS = {
+  mode: 'channel',
+  key: CHANNEL_KEY,
+  'topic-id': TOPIC_ID,
+};
 const root = fileURLToPath(new URL('../', import.meta.url));
 
 function coreFor(values = {}) {
-  const inputs = { key: KEY, body: 'Build complete', ...values };
+  const inputs = { mode: 'push', key: KEY, body: 'Build complete', ...values };
   const events = [];
   const outputs = {};
   return {
@@ -46,8 +54,7 @@ function coreFor(values = {}) {
 }
 
 function requestFor(values = {}) {
-  const core = coreFor(values);
-  return readRequest(core, readCredentials(core));
+  return readRequest(coreFor(values));
 }
 
 function result(status = 'accepted', overrides = {}) {
@@ -66,6 +73,19 @@ function aggregate(results = [result()], overrides = {}) {
     accepted: results.filter((item) => item.status === 'accepted').length,
     failed: results.filter((item) => item.status === 'failed').length,
     results,
+    ...overrides,
+  };
+}
+
+function publication(overrides = {}) {
+  return {
+    notification_id: ID,
+    topic_id: TOPIC_ID,
+    status: 'queued',
+    accepted: 0,
+    failed: 0,
+    accounts: 42,
+    queued_accounts: 42,
     ...overrides,
   };
 }
@@ -109,7 +129,14 @@ async function mockServer(t, handler) {
 
 function assertNoCredentials(value) {
   const serialized = typeof value === 'string' ? value : JSON.stringify(value);
-  for (const key of [KEY, GROUP_KEY, APP_KEY, UNKNOWN_KEY]) {
+  for (const key of [
+    KEY,
+    GROUP_KEY,
+    APP_KEY,
+    UNKNOWN_KEY,
+    CHANNEL_KEY,
+    UNKNOWN_CHANNEL_KEY,
+  ]) {
     assert.equal(serialized.includes(key), false, `must not contain ${key}`);
   }
 }
@@ -122,6 +149,33 @@ test('minimal request defaults to the public endpoint and omits optional fields'
     key: KEY,
     body: 'Build complete',
   });
+});
+
+test('minimal channel request uses the publication endpoint and leaves TTL and idempotency to the caller or server', () => {
+  const request = requestFor(CHANNEL_INPUTS);
+  assert.equal(
+    request.endpoint,
+    'https://send.meowpush.com/v1/channel-publications',
+  );
+  assert.equal(request.timeoutMs, 30_000);
+  assert.deepEqual(request.headers, { authorization: `Bearer ${CHANNEL_KEY}` });
+  assert.deepEqual(JSON.parse(request.payload), {
+    topic_id: TOPIC_ID,
+    content: { body: 'Build complete' },
+  });
+});
+
+test('channel request accepts the limits for TTL and the idempotency header', () => {
+  const idempotencyKey = '!~'.repeat(64);
+  for (const ttl of [60, 86_400]) {
+    const request = requestFor({
+      ...CHANNEL_INPUTS,
+      ttl: String(ttl),
+      'idempotency-key': idempotencyKey,
+    });
+    assert.equal(JSON.parse(request.payload).ttl_seconds, ttl);
+    assert.equal(request.headers['idempotency-key'], idempotencyKey);
+  }
 });
 
 test('preserves whitespace, multiline Unicode, JSON text and explicitly supplied zero values', () => {
@@ -170,12 +224,9 @@ test('data retains its exact JSON numeric values and cannot override top-level f
 
 test('normalizes key whitespace and keeps input order for output indexes', () => {
   const core = coreFor({ key: '', keys: ` [" ${GROUP_KEY} ", "${KEY}"] ` });
-  const credentials = readCredentials(core);
-  assert.deepEqual(credentials.keys, [GROUP_KEY, KEY]);
-  assert.deepEqual(JSON.parse(readRequest(core, credentials).payload).keys, [
-    GROUP_KEY,
-    KEY,
-  ]);
+  const request = readRequest(core);
+  assert.deepEqual(request.keys, [GROUP_KEY, KEY]);
+  assert.deepEqual(JSON.parse(request.payload).keys, [GROUP_KEY, KEY]);
   const masked = core.events
     .filter((event) => event.type === 'mask')
     .map((event) => event.value);
@@ -232,6 +283,8 @@ test('timeout is an Action-side deadline in milliseconds', () => {
 
 test('rejects invalid input before any network call and still provides failure outputs', async (t) => {
   const cases = [
+    ['missing mode', { mode: '' }],
+    ['invalid mode', { mode: 'broadcast' }],
     ['missing keys', { key: '' }],
     ['both key forms', { keys: JSON.stringify([GROUP_KEY]) }],
     ['malformed keys JSON', { key: '', keys: `["${KEY}",` }],
@@ -268,6 +321,52 @@ test('rejects invalid input before any network call and still provides failure o
     ['negative timeout', { timeout: '-1' }],
     ['fractional timeout', { timeout: '1.5' }],
     ['timer overflow', { timeout: '2147483648' }],
+    ['channel key in push mode', { key: CHANNEL_KEY }],
+    [
+      'channel key in push key array',
+      { key: '', keys: JSON.stringify([KEY, CHANNEL_KEY]) },
+    ],
+    ['topic in push mode', { 'topic-id': TOPIC_ID }],
+    ['idempotency in push mode', { 'idempotency-key': 'release-42' }],
+    ['missing channel key', { ...CHANNEL_INPUTS, key: '' }],
+    ['application key in channel mode', { ...CHANNEL_INPUTS, key: APP_KEY }],
+    [
+      'malformed channel key',
+      { ...CHANNEL_INPUTS, key: CHANNEL_KEY.slice(0, -1) + 'U' },
+    ],
+    ['missing topic', { ...CHANNEL_INPUTS, 'topic-id': '' }],
+    ['invalid topic', { ...CHANNEL_INPUTS, 'topic-id': 'announcements' }],
+    [
+      'nil topic',
+      { ...CHANNEL_INPUTS, 'topic-id': '00000000-0000-0000-0000-000000000000' },
+    ],
+    ['blank channel body', { ...CHANNEL_INPUTS, body: ' \n ' }],
+    ['channel TTL too low', { ...CHANNEL_INPUTS, ttl: '59' }],
+    ['channel TTL too high', { ...CHANNEL_INPUTS, ttl: '86401' }],
+    ['channel TTL not an integer', { ...CHANNEL_INPUTS, ttl: '60.5' }],
+    ...[
+      ' release-42',
+      'release 42',
+      'release-42\n',
+      '发版',
+      'x'.repeat(129),
+    ].map((value, index) => [
+      `invalid idempotency header ${index + 1}`,
+      { ...CHANNEL_INPUTS, 'idempotency-key': value },
+    ]),
+    ...Object.entries({
+      keys: JSON.stringify([KEY]),
+      subtitle: 'Build',
+      level: 'active',
+      badge: '0',
+      icon: 'https://example.com/icon.png',
+      group: 'ci',
+      'collapse-id': 'latest',
+      data: '{}',
+    }).map(([name, value]) => [
+      `${name} in channel mode`,
+      { ...CHANNEL_INPUTS, [name]: value },
+    ]),
   ];
   for (const [name, inputs] of cases) {
     await t.test(name, async () => {
@@ -284,11 +383,12 @@ test('rejects invalid input before any network call and still provides failure o
       assert.equal(outputs['error-code'], 'action_invalid_input');
       assert.equal(outputs.accepted, '');
       assert.equal(outputs['http-status'], '');
+      assert.equal(outputs['publication-status'], '');
       assert.equal(outputs.results, '[]');
       assert.equal(core.events.at(-1).type, 'failed');
       assert.equal(
         core.events.filter((event) => event.type === 'output').length,
-        8,
+        9,
       );
       assertNoCredentials(outputs);
     });
@@ -346,6 +446,7 @@ test('successful local HTTP POST preserves request data and returns sanitized fa
   assert.ok(server.calls[0].text.includes(data));
   assert.equal(outputs.success, 'true');
   assert.equal(outputs['notification-id'], ID);
+  assert.equal(outputs['publication-status'], '');
   assert.equal(outputs.accepted, '2');
   assert.equal(outputs.failed, '0');
   assert.equal(outputs['http-status'], '200');
@@ -369,6 +470,155 @@ test('successful local HTTP POST preserves request data and returns sanitized fa
     core.events.some((event) => event.type === 'failed'),
     false,
   );
+});
+
+test('channel publication reports initial admission and idempotent replay from authenticated POSTs', async (t) => {
+  let snapshot = publication({ results: [{ key: UNKNOWN_CHANNEL_KEY }] });
+  const server = await mockServer(t, ({ res }) => json(res, snapshot, 202));
+  const body = '  发版 🐈\n**Release notes**\n';
+  const inputs = {
+    ...CHANNEL_INPUTS,
+    key: ` ${CHANNEL_KEY} `,
+    endpoint: `${server.endpoint}custom/publications?ci=1`,
+    body,
+    title: ' Release ',
+    image: 'https://example.com/release.png',
+    url: 'https://example.com/releases',
+    ttl: '3600',
+    'idempotency-key': 'release-42',
+  };
+  const core = coreFor(inputs);
+  const outputs = await runAction(core);
+  assert.equal(server.calls.length, 1);
+  const [call] = server.calls;
+  assert.equal(call.method, 'POST');
+  assert.equal(call.url, '/custom/publications?ci=1');
+  assert.equal(call.headers.authorization, `Bearer ${CHANNEL_KEY}`);
+  assert.equal(call.headers['idempotency-key'], 'release-42');
+  assert.equal(call.headers['content-type'], 'application/json');
+  assert.equal(
+    Number(call.headers['content-length']),
+    Buffer.byteLength(call.text),
+  );
+  assert.deepEqual(JSON.parse(call.text), {
+    topic_id: TOPIC_ID,
+    content: {
+      body,
+      title: ' Release ',
+      image: 'https://example.com/release.png',
+      url: 'https://example.com/releases',
+    },
+    ttl_seconds: 3600,
+  });
+  assert.deepEqual(outputs, {
+    success: 'true',
+    'notification-id': ID,
+    'publication-status': 'queued',
+    accepted: '0',
+    failed: '0',
+    results: '[]',
+    'http-status': '202',
+    'error-code': '',
+    'error-message': '',
+  });
+  assert.deepEqual(core.events[0], { type: 'mask', value: CHANNEL_KEY });
+  assert.deepEqual(core.events.at(-1), {
+    type: 'info',
+    value: 'MeowPush: Channel publication accepted.',
+  });
+  assertNoCredentials(core.events.filter((event) => event.type !== 'mask'));
+
+  snapshot = publication({
+    status: 'partial_failure',
+    accepted: 1,
+    failed: 2,
+    queued_accounts: 0,
+  });
+  const replay = await runAction(coreFor(inputs));
+  assert.equal(server.calls.length, 2);
+  assert.equal(server.calls[1].method, 'POST');
+  assert.equal(server.calls[1].headers['idempotency-key'], 'release-42');
+  assert.equal(server.calls[1].text, call.text);
+  assert.equal(replay.success, 'true');
+  assert.equal(replay['notification-id'], outputs['notification-id']);
+  assert.equal(replay['publication-status'], 'partial_failure');
+  assert.equal(replay.accepted, '1');
+  assert.equal(replay.failed, '2');
+});
+
+test('channel acceptance includes empty audiences and each documented delivery state', async (t) => {
+  for (const [status, overrides] of [
+    ['completed', { accounts: 0, queued_accounts: 0 }],
+    ['processing', { accounts: 2, queued_accounts: 1 }],
+    ['expired', { queued_accounts: 0 }],
+    ['hidden', { accepted: 2 }],
+  ]) {
+    await t.test(status, async () => {
+      const response = publication({ status, ...overrides });
+      const outputs = await runAction(coreFor(CHANNEL_INPUTS), {
+        fetchImpl: async () => Response.json(response, { status: 202 }),
+      });
+      assert.equal(outputs.success, 'true');
+      assert.equal(outputs['notification-id'], ID);
+      assert.equal(outputs['publication-status'], status);
+      assert.equal(outputs.accepted, String(response.accepted));
+      assert.equal(outputs.failed, String(response.failed));
+      assert.equal(outputs.results, '[]');
+    });
+  }
+});
+
+test('channel success requires HTTP 202 with a valid publication snapshot', async (t) => {
+  for (const [name, status, value] of [
+    ['wrong HTTP status', 200, publication()],
+    ['push aggregate', 202, aggregate()],
+    ['missing ID', 202, publication({ notification_id: undefined })],
+    ['non-UUID ID', 202, publication({ notification_id: 'publication' })],
+    ['invalid status', 202, publication({ status: 'sent' })],
+    ['absent counter', 202, publication({ accepted: undefined })],
+    ['non-numeric counter', 202, publication({ accepted: '0' })],
+    ['negative counter', 202, publication({ failed: -1 })],
+  ]) {
+    await t.test(name, async () => {
+      const outputs = await runAction(coreFor(CHANNEL_INPUTS), {
+        fetchImpl: async () => Response.json(value, { status }),
+      });
+      assert.equal(outputs.success, 'false');
+      assert.equal(outputs['http-status'], String(status));
+      assert.equal(outputs['error-code'], 'action_invalid_response');
+      assert.equal(outputs['publication-status'], '');
+      assert.equal(outputs['notification-id'], '');
+      assert.equal(outputs.accepted, '');
+      assert.equal(outputs.failed, '');
+      assert.equal(outputs.results, '[]');
+    });
+  }
+});
+
+test('channel API errors retain the code and redact submitted and echoed publishing keys', async () => {
+  const core = coreFor(CHANNEL_INPUTS);
+  const outputs = await runAction(core, {
+    fetchImpl: async () =>
+      Response.json(
+        {
+          error: {
+            code: 'idempotency_conflict',
+            message: `Conflict for ${CHANNEL_KEY} and ${UNKNOWN_CHANNEL_KEY}`,
+          },
+        },
+        { status: 409 },
+      ),
+  });
+  assert.equal(outputs.success, 'false');
+  assert.equal(outputs['http-status'], '409');
+  assert.equal(outputs['error-code'], 'idempotency_conflict');
+  assert.equal(
+    outputs['error-message'],
+    'Conflict for [REDACTED] and [REDACTED]',
+  );
+  assert.equal(outputs['publication-status'], '');
+  assert.equal(core.events.at(-1).type, 'failed');
+  assertNoCredentials(core.events.filter((event) => event.type !== 'mask'));
 });
 
 test('partial, total and empty-target 200 responses fail after writing their aggregate outputs', async (t) => {
@@ -404,7 +654,7 @@ test('partial, total and empty-target 200 responses fail after writing their agg
       assert.equal(core.events.at(-1).type, 'failed');
       assert.equal(
         core.events.filter((event) => event.type === 'output').length,
-        8,
+        9,
       );
       assert.equal(server.calls.length, 1);
     });
@@ -550,20 +800,26 @@ test('non-JSON HTTP failure exposes only the status, not a gateway body', async 
   assert.equal(server.calls.length, 1);
 });
 
-test('a redirect is not followed or retried and cannot forward credentials to another endpoint', async (t) => {
-  const destination = await mockServer(t, ({ res }) => json(res, aggregate()));
-  const redirect = await mockServer(t, ({ res }) => {
-    res.writeHead(307, { location: destination.endpoint });
-    res.end();
-  });
-  const outputs = await sendNotification(
-    requestFor({ endpoint: redirect.endpoint }),
-  );
-  assert.equal(outputs.success, 'false');
-  assert.equal(outputs['http-status'], '307');
-  assert.equal(outputs['error-code'], 'action_http_error');
-  assert.equal(redirect.calls.length, 1);
-  assert.equal(destination.calls.length, 0);
+test('redirects never forward push or channel credentials to another endpoint', async (t) => {
+  for (const inputs of [{ mode: 'push' }, CHANNEL_INPUTS]) {
+    await t.test(inputs.mode, async (t) => {
+      const destination = await mockServer(t, ({ res }) =>
+        json(res, aggregate()),
+      );
+      const redirect = await mockServer(t, ({ res }) => {
+        res.writeHead(307, { location: destination.endpoint });
+        res.end();
+      });
+      const outputs = await sendNotification(
+        requestFor({ ...inputs, endpoint: redirect.endpoint }),
+      );
+      assert.equal(outputs.success, 'false');
+      assert.equal(outputs['http-status'], '307');
+      assert.equal(outputs['error-code'], 'action_http_error');
+      assert.equal(redirect.calls.length, 1);
+      assert.equal(destination.calls.length, 0);
+    });
+  }
 });
 
 test('HTTP 421 cannot cause fetch to replay a notification', async (t) => {
@@ -731,6 +987,7 @@ async function bundledAction(t, values) {
   );
   Object.assign(env, {
     GITHUB_OUTPUT: outputPath,
+    INPUT_MODE: 'push',
     ...Object.fromEntries(
       Object.entries(values).map(([name, value]) => [
         `INPUT_${name.toUpperCase()}`,
@@ -857,11 +1114,23 @@ test('bundled failure exits nonzero after publishing outputs, escaping server te
 });
 
 test('bundled input errors publish defaults without contacting an endpoint', async (t) => {
-  const child = await bundledAction(t, { key: KEY, body: '' });
-  assert.equal(child.code, 1);
-  assert.equal(child.outputs['error-code'], 'action_invalid_input');
-  assert.equal(child.outputs.accepted, '');
-  assert.equal(child.outputs['http-status'], '');
-  assert.equal(child.outputs.results, '[]');
-  assert.equal(Object.keys(child.outputs).length, 8);
+  for (const name of ['body', 'mode']) {
+    await t.test(name, async (t) => {
+      const child = await bundledAction(t, {
+        key: KEY,
+        body: 'CI',
+        [name]: '',
+      });
+      assert.equal(child.code, 1);
+      assert.equal(child.outputs['error-code'], 'action_invalid_input');
+      assert.match(
+        child.outputs['error-message'],
+        new RegExp(`${name} is required`),
+      );
+      assert.equal(child.outputs.accepted, '');
+      assert.equal(child.outputs['http-status'], '');
+      assert.equal(child.outputs.results, '[]');
+      assert.equal(Object.keys(child.outputs).length, 9);
+    });
+  }
 });

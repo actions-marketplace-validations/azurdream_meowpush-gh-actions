@@ -1,56 +1,64 @@
 name: MeowPush Notify
 author: MeowPush
-description: Send a MeowPush notification and expose sanitized delivery results.
+description: Send MeowPush notifications or publish channel messages from GitHub Actions.
 branding:
   icon: bell
   color: orange
 inputs:
+  mode:
+    description: Send mode (push or channel).
+    required: true
   key:
-    description: Application Push Key (recommended). Device and Group keys remain compatible but are not recommended. Mutually exclusive with keys.
+    description: Application Push Key (recommended) or a compatible Device or Group key in push mode. Channel publishing key in channel mode. Mutually exclusive with keys.
   keys:
-    description: JSON array for existing key configurations. Prefer a single Application Push Key via key; an Application key must be the sole entry. Mutually exclusive with key.
+    description: Push mode only. JSON array for existing key configurations. An Application key must be the sole entry. Mutually exclusive with key.
+  topic-id:
+    description: Channel mode only. Required UUID of the topic to publish to.
+  idempotency-key:
+    description: Channel mode only. Optional Idempotency-Key header for retrying a publication.
   body:
-    description: Notification body. Whitespace and line breaks are preserved.
+    description: Message body. Whitespace and line breaks are preserved.
     required: true
   title:
     description: Notification title.
   subtitle:
-    description: Notification subtitle.
+    description: Push mode only. Notification subtitle.
   level:
-    description: Notification interruption level (passive, active, time-sensitive).
+    description: Push mode only. Notification interruption level (passive, active, time-sensitive).
   badge:
-    description: Nonnegative integer badge count; zero clears the badge.
+    description: Push mode only. Nonnegative integer badge count; zero clears the badge.
   icon:
-    description: HTTPS URL of the notification source icon.
+    description: Push mode only. HTTPS URL of the notification source icon.
   image:
     description: HTTPS URL of the notification image.
   url:
     description: URI opened when the notification is tapped.
   group:
-    description: Notification grouping identifier.
+    description: Push mode only. Notification grouping identifier.
   collapse-id:
-    description: Replace a previous notification with the same identifier. Maps to collapse_id.
+    description: Push mode only. Replace a previous notification with the same identifier.
   ttl:
-    description: Nonnegative integer notification lifetime in seconds.
+    description: Lifetime in seconds. Push mode accepts a nonnegative integer. Channel mode accepts 60 to 86400 and defaults to 3600.
   data:
-    description: Custom JSON object.
+    description: Push mode only. Custom JSON object.
   endpoint:
-    description: Complete HTTP or HTTPS send endpoint.
-    default: https://send.meowpush.com/
+    description: Complete HTTP or HTTPS URL. Defaults to https://send.meowpush.com/ for push or https://send.meowpush.com/v1/channel-publications for channel.
   timeout:
     description: Action-side timeout in milliseconds for sending the request and reading its response. Must be a positive integer.
     default: '30000'
 outputs:
   success:
-    description: 'true only for a valid 2xx response with accepted > 0 and failed = 0.'
+    description: 'true for a valid push 2xx response with accepted > 0 and failed = 0, or for a valid channel publication HTTP 202 response.'
   notification-id:
     description: Server notification identifier, or empty if unavailable.
+  publication-status:
+    description: Channel publication status from the response, or empty if unavailable or in push mode.
   accepted:
-    description: Accepted result count, or empty if unavailable; not proof of device delivery.
+    description: Accepted result count (response snapshot for a channel publication), or empty if unavailable.
   failed:
-    description: Failed result count, or empty if unavailable.
+    description: Failed result count (response snapshot for a channel publication), or empty if unavailable.
   results:
-    description: Sanitized JSON result array with zero-based key_index and source_key_indexes instead of credentials.
+    description: Sanitized JSON result array with zero-based key indexes in push mode. Empty JSON array in channel mode.
   http-status:
     description: HTTP status code, or empty if no response was received.
   error-code:

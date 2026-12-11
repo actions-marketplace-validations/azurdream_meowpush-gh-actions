@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.0 — 2026-11-29
+
+- Require `mode: push` or `mode: channel`. Existing push workflows should add `mode: push` when migrating to `@v2`.
+- Publish channel messages using a publishing key and topic UUID, with an optional idempotency key for manual retries.
+- Report channel admission and the delivery snapshot from HTTP 202, including a new `publication-status` output.
+
 ## 1.0.1 — 2026-11-02
 
 - Simplify successful-send logs by removing the redundant delivery-status message.

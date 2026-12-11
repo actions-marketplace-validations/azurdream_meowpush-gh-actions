@@ -25,8 +25,11 @@ assert.equal(action.runs.main, 'dist/index.cjs');
 await access(action.runs.main);
 
 const inputs = [
+  'mode',
   'key',
   'keys',
+  'topic-id',
+  'idempotency-key',
   'body',
   'title',
   'subtitle',
@@ -45,6 +48,7 @@ const inputs = [
 const outputs = [
   'success',
   'notification-id',
+  'publication-status',
   'accepted',
   'failed',
   'results',
@@ -69,10 +73,13 @@ for (const [section, expected] of [
     }
   }
 }
+assert.equal(action.inputs.mode.required, true);
+assert.equal('default' in action.inputs.mode, false);
 assert.equal(action.inputs.body.required, true);
 assert.notEqual(action.inputs.key.required, true);
 assert.notEqual(action.inputs.keys.required, true);
-assert.equal(action.inputs.endpoint.default, 'https://send.meowpush.com/');
+assert.notEqual(action.inputs['topic-id'].required, true);
+assert.equal('default' in action.inputs.endpoint, false);
 assert.equal(action.inputs.timeout.default, '30000');
 
 const workflowDirectory = '.github/workflows';

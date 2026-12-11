@@ -1,4 +1,4 @@
-import { InputError, readCredentials, readRequest } from './inputs.js';
+import { InputError, readRequest } from './inputs.js';
 import { createRedactor, emptyOutputs, sendNotification } from './send.js';
 
 export async function runAction(core, { fetchImpl = globalThis.fetch } = {}) {
@@ -12,8 +12,7 @@ export async function runAction(core, { fetchImpl = globalThis.fetch } = {}) {
   };
   let outputs;
   try {
-    const credentials = readCredentials(inputCore);
-    const request = readRequest(inputCore, credentials);
+    const request = readRequest(inputCore);
     outputs = await sendNotification(request, {
       fetchImpl,
       redact: createRedactor(secrets),
@@ -34,7 +33,11 @@ export async function runAction(core, { fetchImpl = globalThis.fetch } = {}) {
   for (const [name, value] of Object.entries(outputs))
     core.setOutput(name, value);
   if (outputs.success === 'true') {
-    core.info(`MeowPush: ${outputs.accepted} accepted result(s).`);
+    core.info(
+      outputs['publication-status']
+        ? 'MeowPush: Channel publication accepted.'
+        : `MeowPush: ${outputs.accepted} accepted result(s).`,
+    );
   } else {
     core.setFailed(outputs['error-message']);
   }
